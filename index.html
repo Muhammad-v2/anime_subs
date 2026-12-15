@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Anime Subs DE</title>
+<style>
+  :root { color-scheme: light dark; --bg:#fff; --fg:#1a1a1a; --card:#f3f3f6; --acc:#5b5bd6; --mut:#777; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#121214; --fg:#eee; --card:#1e1e23; --mut:#999; } }
+  body { margin:0; font:16px/1.5 system-ui,sans-serif; background:var(--bg); color:var(--fg); }
+  main { max-width:600px; margin:0 auto; padding:20px 16px 60px; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  p.sub { color:var(--mut); margin:0 0 20px; }
+  .card { background:var(--card); border-radius:12px; padding:14px; margin-bottom:14px; }
+  label { display:block; font-weight:600; margin-bottom:6px; }
+  input[type=text], input[type=number], select, textarea { width:100%; box-sizing:border-box; padding:10px;
+    border-radius:8px; border:1px solid #8884; background:var(--bg); color:var(--fg); font:inherit; }
+  textarea { min-height:100px; }
+  button, a.btn { display:block; width:100%; box-sizing:border-box; text-align:center; text-decoration:none;
+    padding:13px; border:0; border-radius:10px; background:var(--acc); color:#fff; font:600 16px system-ui; margin-top:8px; }
+  a.btn.sec, button.sec { background:#8885; color:var(--fg); }
+  button:disabled { opacity:.5; }
+  progress { width:100%; height:10px; }
+  .name { font-weight:600; word-break:break-all; }
+  .st { margin-top:6px; }
+  .err { color:#d33; }
+  video { width:100%; border-radius:10px; margin-top:8px; background:#000; }
+  .hint { font-size:13px; color:var(--mut); margin-top:6px; }
+  .row { display:flex; gap:10px; } .row > div { flex:1; }
+  details summary { cursor:pointer; font-weight:600; }
+</style>
+</head>
+<body>
+<main>
+  <h1>🎌 Anime Subs DE</h1>
+  <p class="sub">Загрузи серии — получишь немецкие субтитры.</p>
+
+  <div class="card">
+    <label for="api">Адрес сервера (Render)</label>
+    <input type="text" id="api" placeholder="https://имя.onrender.com">
+    <div class="hint">Сохраняется в браузере.</div>
+  </div>
+
+  <div class="card">
+    <label for="files">Видео (можно сразу несколько серий)</label>
+    <input type="file" id="files" accept="video/*" multiple>
+    <div class="row" style="margin-top:12px">
+      <div>
+        <label for="mode">Результат</label>
+        <select id="mode">
+          <option value="video">Видео + .srt</option>
+          <option value="srt">Только .srt (быстро)</option>
+        </select>
+      </div>
+      <div>
+        <label for="engine">Распознавание</label>
+        <select id="engine">
+          <option value="deepgram">Deepgram</option>
+          <option value="groq">Groq Whisper</option>
+        </select>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <details>
+      <summary>Дополнительно</summary>
+      <label for="ref" style="margin-top:12px">Текст серии (для одной серии)</label>
+      <textarea id="ref" placeholder="Вставь немецкий транскрипт серии — субтитры будут сверены с ним"></textarea>
+      <div class="hint">Работает, только если выбрана одна серия. Нужен GROQ_API_KEY на сервере.</div>
+      <label for="offset" style="margin-top:12px">Сдвиг субтитров, секунды</label>
+      <input type="number" id="offset" value="0" step="0.1">
+      <div class="hint">Если субтитры опаздывают — поставь минус (например −0.5), если спешат — плюс.</div>
+    </details>
+  </div>
+
+  <button id="go">Создать субтитры</button>
+  <div id="list" style="margin-top:18px"></div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const CH = 8 * 1024 * 1024;
+$('api').value = localStorage.getItem('api') || '';
+const apiUrl = () => $('api').value.trim().replace(/\/$/, '');
+const saved = () => JSON.parse(localStorage.getItem('jobs') || '[]');
+const save = a => localStorage.setItem('jobs', JSON.stringify(a));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+function makeCard(name) {
+  const c = document.createElement('div');
+  c.className = 'card';
+  c.innerHTML = '<div class="name"></div><progress value="0" max="100"></progress><div class="st"></div><div class="res"></div>';
+  c.querySelector('.name').textContent = name;
+  $('list').prepend(c);
+  return {
+    bar: c.querySelector('progress'), st: c.querySelector('.st'), res: c.querySelector('.res'),
+    say(t, err) { this.st.textContent = t; this.st.className = 'st' + (err ? ' err' : ''); }
+  };
+}
+
+async function uploadFile(file, card) {
+  const api = apiUrl();
+  card.say('Подключаюсь к серверу (он может просыпаться до минуты)…');
+  const init = await fetch(`${api}/upload/init?name=${encodeURIComponent(file.name)}`, { method: 'POST' });
+  if (!init.ok) throw new Error('init: ' + await init.text());
+  const id = (await init.json()).id;
+  const n = Math.max(1, Math.ceil(file.size / CH));
+  for (let i = 0; i < n; i++) {
+    let ok = false;
+    for (let t = 0; t < 5 && !ok; t++) {
+      try {
+        const r = await fetch(`${api}/upload/${id}/chunk?index=${i}`, { method: 'PUT', body: file.slice(i * CH, (i + 1) * CH) });
+        if (!r.ok) throw new Error(await r.text());
+        ok = true;
+      } catch (e) { if (t === 4) throw e; await sleep(2000 * (t + 1)); }
+    }
+    card.bar.value = (i + 1) / n * 100;
+    card.say(`Загрузка: ${Math.round((i + 1) / n * 100)}%`);
+  }
+  const body = {
+    engine: $('engine').value, mode: $('mode').value,
+    offset: parseFloat($('offset').value) || 0,
+    reference: $('files').files.length === 1 ? $('ref').value : ''
+  };
+  const fin = await fetch(`${api}/upload/${id}/finish`, { method: 'POST', body: JSON.stringify(body) });
+  if (!fin.ok) throw new Error(await fin.text());
+  return id;
+}
+
+async function poll(id, name, card) {
+  const api = apiUrl();
+  card.bar.removeAttribute('value');
+  while (true) {
+    try {
+      const resp = await fetch(`${api}/jobs/${id}`);
+      if (resp.status === 404) { card.say('Задача удалена с сервера (прошло больше 3 часов).', true); drop(id); return; }
+      const r = await resp.json();
+      if (r.pct != null) card.bar.value = r.pct;
+      card.say(r.msg, r.status === 'error');
+      if (r.status === 'done') {
+        card.bar.value = 100;
+        let h = '';
+        if (r.has_video) h += `<video controls preload="metadata" src="${api}/jobs/${id}/video"></video>` +
+                              `<a class="btn" href="${api}/jobs/${id}/video" download>⬇ Скачать видео</a>`;
+        h += `<a class="btn ${r.has_video ? 'sec' : ''}" href="${api}/jobs/${id}/srt" download>⬇ Скачать .srt</a>`;
+        card.res.innerHTML = h;
+        return;
+      }
+      if (r.status === 'error') { drop(id); return; }
+    } catch (e) { card.say('Нет связи с сервером, пробую снова…'); }
+    await sleep(3000);
+  }
+}
+
+function drop(id) { save(saved().filter(j => j.id !== id)); }
+
+$('go').onclick = async () => {
+  const files = [...$('files').files];
+  if (!apiUrl()) return alert('Укажи адрес сервера');
+  if (!files.length) return alert('Выбери видео');
+  localStorage.setItem('api', apiUrl());
+  $('go').disabled = true;
+  for (const f of files) {
+    const card = makeCard(f.name);
+    try {
+      const id = await uploadFile(f, card);
+      save([...saved(), { id, name: f.name }]);
+      poll(id, f.name, card);          // обработка идёт на сервере, пока грузится следующая серия
+    } catch (e) { card.say('Ошибка: ' + e.message, true); }
+  }
+  $('go').disabled = false;
+};
+
+// возобновляем отслеживание задач после перезагрузки страницы
+if (apiUrl()) for (const j of saved()) poll(j.id, j.name, makeCard(j.name));
+</script>
+</body>
+</html>
