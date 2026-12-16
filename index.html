@@ -33,7 +33,7 @@
 <body>
 <main>
   <h1>🎌 Anime Subs DE</h1>
-  <p class="sub">Загрузи серии — получишь немецкие субтитры.</p>
+  <p class="sub">Загрузи серии — получишь файл субтитров .srt.</p>
 
   <div class="card">
     <label for="api">Адрес сервера (Render)</label>
@@ -43,15 +43,8 @@
 
   <div class="card">
     <label for="files">Видео (можно сразу несколько серий)</label>
-    <input type="file" id="files" accept="video/*" multiple>
+    <input type="file" id="files" accept="video/*,audio/*" multiple>
     <div class="row" style="margin-top:12px">
-      <div>
-        <label for="mode">Результат</label>
-        <select id="mode">
-          <option value="video">Видео + .srt</option>
-          <option value="srt">Только .srt (быстро)</option>
-        </select>
-      </div>
       <div>
         <label for="engine">Распознавание</label>
         <select id="engine">
@@ -119,7 +112,7 @@ async function uploadFile(file, card) {
     card.say(`Загрузка: ${Math.round((i + 1) / n * 100)}%`);
   }
   const body = {
-    engine: $('engine').value, mode: $('mode').value,
+    engine: $('engine').value,
     offset: parseFloat($('offset').value) || 0,
     reference: $('files').files.length === 1 ? $('ref').value : ''
   };
@@ -140,10 +133,7 @@ async function poll(id, name, card) {
       card.say(r.msg, r.status === 'error');
       if (r.status === 'done') {
         card.bar.value = 100;
-        let h = '';
-        if (r.has_video) h += `<video controls preload="metadata" src="${api}/jobs/${id}/video"></video>` +
-                              `<a class="btn" href="${api}/jobs/${id}/video" download>⬇ Скачать видео</a>`;
-        h += `<a class="btn ${r.has_video ? 'sec' : ''}" href="${api}/jobs/${id}/srt" download>⬇ Скачать .srt</a>`;
+        let h = `<a class="btn" href="${api}/jobs/${id}/srt" download>⬇ Скачать .srt</a>`;
         card.res.innerHTML = h;
         return;
       }
