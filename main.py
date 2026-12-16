@@ -46,15 +46,6 @@ def split_seg(start, end, text, maxc=42):
     return out
 
 
-def duration(path):
-    r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
-                        "-of", "csv=p=0", str(path)], capture_output=True, text=True)
-    try:
-        return float(r.stdout.strip())
-    except ValueError:
-        return 0.0
-
-
 def groq_post(path, **kw):
     for attempt in range(4):
         r = httpx.post(GROQ + path, headers={"Authorization": f"Bearer {GROQ_KEY}"}, timeout=900, **kw)
@@ -189,32 +180,7 @@ def correct(segs, reference, job):
 
 # ---------- основная обработка ----------
 
-def burn(src, d, job):
-    style = ("FontName=DejaVu Sans,FontSize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,"
-             "BorderStyle=1,Outline=2,Shadow=0,MarginV=22")
-    dur = duration(src) or 1
-    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-nostats", "-progress", "pipe:1",
-           "-i", str(src),
-           "-vf", f"scale=-2:720,subtitles=sub.srt:force_style='{style}'",
-           "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-threads", "2",
-           "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", "out.mp4"]
-    log = open(d / "ffmpeg.log", "w")
-    p = subprocess.Popen(cmd, cwd=d, stdout=subprocess.PIPE, stderr=log, text=True)
-    for line in p.stdout:
-        if line.startswith("out_time_ms="):
-            try:
-                t = int(line.split("=")[1]) / 1e6
-            except ValueError:
-                continue
-            pct = min(99, int(t / dur * 100))
-            job.update(pct=pct, msg=f"Вшиваю субтитры: {pct}%")
-    p.wait()
-    log.close()
-    if p.returncode != 0:
-        raise RuntimeError("ffmpeg: " + (d / "ffmpeg.log").read_text()[-300:])
-
-
-def run(jid, src, reference, engine, mode, offset):
+def run(jid, src, reference, engine, offset):
     job = JOBS[jid]
     d = BASE / jid
     job.update(status="queued", msg="В очереди…")
@@ -245,10 +211,7 @@ def run(jid, src, reference, engine, mode, offset):
                     n += 1
             (d / "sub.srt").write_text("\n".join(blocks), encoding="utf-8")
 
-            if mode == "video":
-                job.update(status="burn", msg="Вшиваю субтитры: 0%", pct=0)
-                burn(src, d, job)
-            job.update(status="done", msg="Готово", has_video=(mode == "video"))
+            job.update(status="done", msg="Готово")
         except subprocess.CalledProcessError as e:
             job.update(status="error", msg="ffmpeg: " + e.stderr.decode(errors="ignore")[-300:])
         except Exception as e:
@@ -312,7 +275,6 @@ async def upload_finish(uid: str, request: Request):
         raise HTTPException(404, "Загрузка не найдена")
     body = await request.json()
     engine = body.get("engine", "deepgram")
-    mode = body.get("mode", "video")
     if engine == "deepgram" and not DEEPGRAM_KEY:
         raise HTTPException(500, "DEEPGRAM_API_KEY не задан на сервере")
     if engine == "groq" and not GROQ_KEY:
@@ -322,7 +284,7 @@ async def upload_finish(uid: str, request: Request):
     except (TypeError, ValueError):
         offset = 0.0
     JOBS[uid] = {"status": "queued", "msg": "В очереди…"}
-    threading.Thread(target=run, args=(uid, u["path"], body.get("reference", ""), engine, mode, offset),
+    threading.Thread(target=run, args=(uid, u["path"], body.get("reference", ""), engine, offset),
                      daemon=True).start()
     return {"id": uid}
 
@@ -332,14 +294,6 @@ def status(jid: str):
     if jid not in JOBS:
         raise HTTPException(404, "Нет такой задачи")
     return JOBS[jid]
-
-
-@app.get("/jobs/{jid}/video")
-def video(jid: str):
-    p = BASE / jid / "out.mp4"
-    if not p.exists():
-        raise HTTPException(404)
-    return FileResponse(p, media_type="video/mp4", filename="video_subs.mp4")
 
 
 @app.get("/jobs/{jid}/srt")
